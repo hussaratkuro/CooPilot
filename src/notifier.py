@@ -16,6 +16,29 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+_HU_MONTHS = [
+    "január","február","március","április","május","június",
+    "július","augusztus","szeptember","október","november","december",
+]
+_HU_DAYS = ["hétfő","kedd","szerda","csütörtök","péntek","szombat","vasárnap"]
+
+def _fmt_hu_datetime(dt_str: str) -> str:
+    """'2026-10-15T14:30:00+02:00' → '2026. október 15., csütörtök 14:30'"""
+    if not dt_str:
+        return "?"
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(dt_str)
+        return (
+            f"{dt.year}. {_HU_MONTHS[dt.month - 1]} {dt.day}., "
+            f"{_HU_DAYS[dt.weekday()]} {dt.hour:02d}:{dt.minute:02d}"
+        )
+    except Exception:
+        return dt_str
+
+def _fmt_lang(raw_lang: str) -> str:
+    return {"hu_hint": "Magyar", "en_hint": "Angol"}.get(raw_lang, "—")
+
 
 def _smtp_config(cfg: dict) -> tuple[str, int, bool, str, str]:
     smtp_cfg = cfg.get("smtp", {})
@@ -67,34 +90,38 @@ def notify_new_zh(cfg: dict, zh_entry: dict) -> None:
     title = zh_entry.get("title", "?")
     subject_name = zh_entry.get("subject_name", "?")
     timeslots = zh_entry.get("timeslots", [])
+
     slots_rows = "".join(
-        f"<tr><td>{s.get('datetime','?')}</td><td>{s.get('room','—')}</td>"
-        f"<td>{s.get('raw_lang','—')}</td></tr>"
+        f"<tr>"
+        f"<td>{_fmt_hu_datetime(s.get('datetime',''))}</td>"
+        f"<td>{s.get('room') or '—'}</td>"
+        f"<td>{_fmt_lang(s.get('raw_lang',''))}</td>"
+        f"</tr>"
         for s in timeslots
     )
     slots_text = "\n".join(
-        f"  - {s.get('datetime','?')} | {s.get('room','—')} | {s.get('raw_lang','—')}"
+        f"  - {_fmt_hu_datetime(s.get('datetime',''))} | {s.get('room') or '—'} | {_fmt_lang(s.get('raw_lang',''))}"
         for s in timeslots
     ) or "  Nincs idősáv"
 
     html = f"""<html><body>
-<h2>Új ZH-kiírás: {subject_name}</h2>
-<p><strong>Cím:</strong> {title}</p>
-<table border="1" cellpadding="4" cellspacing="0">
-  <tr><th>Időpont</th><th>Terem</th><th>Nyelv</th></tr>
+<h2 style="color:#1a6b3c">Új ZH-kiírás: {subject_name}</h2>
+<p><strong>ZH címe:</strong> {title}</p>
+<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse">
+  <tr style="background:#f0f0f0"><th>Időpont</th><th>Terem</th><th>Nyelv</th></tr>
   {slots_rows or "<tr><td colspan='3'>Nincs idősáv</td></tr>"}
 </table>
 <p><em>CooPilot</em></p>
 </body></html>"""
-    text = f"Új ZH-kiírás: {subject_name}\nCím: {title}\nIdősávok:\n{slots_text}\n"
+    text = f"Új ZH-kiírás: {subject_name}\nZH: {title}\nIdősávok:\n{slots_text}\n"
     _send(cfg, f"[CooSpace ZH] Új kiírás: {subject_name} – {title}", html, text)
 
 
 def notify_apply_result(cfg: dict, result: "ApplyResult") -> None:
     from .auto_apply import ApplyStatus
     status_label = {
-        ApplyStatus.SUCCESS: "Sikeres felvétel",
-        ApplyStatus.FAILED: "Sikertelen felvétel",
+        ApplyStatus.SUCCESS: "Sikeres ZH felvétel",
+        ApplyStatus.FAILED: "Sikertelen ZH felvétel",
         ApplyStatus.MANUAL_NEEDED: "Kézi döntés szükséges",
         ApplyStatus.SKIPPED: "Kihagyva (auto_apply=false)",
     }.get(result.status, str(result.status))
@@ -103,35 +130,54 @@ def notify_apply_result(cfg: dict, result: "ApplyResult") -> None:
     slot_text = ""
     if result.selected_slot:
         s = result.selected_slot
+        hu_dt = _fmt_hu_datetime(s.get("datetime", ""))
+        room = s.get("room") or "—"
+        lang = _fmt_lang(s.get("raw_lang", ""))
         slot_info = (
-            f"<p><strong>Ajánlott idősáv:</strong> {s.get('datetime','?')} | "
-            f"Terem: {s.get('room','—')} | Nyelv: {s.get('raw_lang','—')}</p>"
+            f"<table border='1' cellpadding='6' cellspacing='0' style='border-collapse:collapse;margin:8px 0'>"
+            f"<tr><th style='background:#f0f0f0'>Időpont</th><td>{hu_dt}</td></tr>"
+            f"<tr><th style='background:#f0f0f0'>Terem</th><td>{room}</td></tr>"
+            f"<tr><th style='background:#f0f0f0'>Nyelv</th><td>{lang}</td></tr>"
+            f"</table>"
         )
-        slot_text = f"Ajánlott idősáv: {s.get('datetime','?')} | Terem: {s.get('room','—')}\n"
+        slot_text = f"Időpont: {hu_dt}\nTerem: {room}\nNyelv: {lang}\n"
 
-    calendar_label = {
-        "created": "Naptár-esemény létrehozva",
-        "failed": "Naptár-esemény NEM jött létre (a felvétel sikeres)",
-        "disabled": "Naptár kikapcsolva",
-    }.get(result.calendar_status, result.calendar_status)
+    calendar_block = ""
+    calendar_text = ""
+    if result.calendar_status == "created" and result.calendar_url:
+        calendar_block = (
+            f"<p><strong>Naptár:</strong> "
+            f"<a href='{result.calendar_url}'>Nyisd meg a Google Naptárban ↗</a></p>"
+        )
+        calendar_text = f"Naptár: {result.calendar_url}\n"
+    elif result.calendar_status == "created":
+        calendar_block = "<p><strong>Naptár:</strong> Esemény létrehozva</p>"
+        calendar_text = "Naptár: Esemény létrehozva\n"
+    elif result.calendar_status == "failed":
+        calendar_block = "<p><strong>Naptár:</strong> ⚠ Esemény NEM jött létre (felvétel sikeres)</p>"
+        calendar_text = "Naptár: HIBA — esemény nem jött létre\n"
 
     assessment_note = ""
     if result.assessment:
-        assessment_note = f"<p><strong>Nyelv:</strong> {result.assessment.confidence_note}</p>"
+        assessment_note = f"<p><strong>Nyelv-egyezés:</strong> {result.assessment.confidence_note}</p>"
+
+    h2_color = {"success": "#1a6b3c", "failed": "#b00020", "manual_needed": "#b05800"}.get(
+        result.status.value if hasattr(result.status, "value") else str(result.status), "#333"
+    )
 
     html = f"""<html><body>
-<h2>{status_label}</h2>
-<p><strong>Tárgy:</strong> {result.subject_name} ({result.subject_id})</p>
+<h2 style="color:{h2_color}">{status_label}</h2>
+<p><strong>Tárgy:</strong> {result.subject_name}</p>
 <p><strong>ZH:</strong> {result.zh_title}</p>
 {slot_info}{assessment_note}
 <p><strong>Ok:</strong> {result.reason}</p>
 {'<p><strong>Hiba:</strong> <code>' + result.error + '</code></p>' if result.error else ''}
-<p><strong>Naptár:</strong> {calendar_label}</p>
+{calendar_block}
 <p><em>CooPilot</em></p>
 </body></html>"""
     text = (
         f"{status_label}\nTárgy: {result.subject_name}\nZH: {result.zh_title}\n"
-        f"{slot_text}Ok: {result.reason}\nNaptár: {calendar_label}\n"
+        f"{slot_text}Ok: {result.reason}\n{calendar_text}"
     )
     _send(cfg, f"[CooSpace ZH] {status_label}: {result.subject_name}", html, text)
 

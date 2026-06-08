@@ -160,7 +160,7 @@ async def poll_once(cfg: dict, subjects: list[dict]) -> None:
 
                     if calendar_enabled:
                         try:
-                            create_zh_event(cfg, result)
+                            result.calendar_url = create_zh_event(cfg, result)
                             result.calendar_status = "created"
                         except Exception as cal_exc:
                             log.error("Naptár-hiba: %s", cal_exc)
@@ -224,6 +224,8 @@ async def _run_list_courses(cfg: dict) -> None:
     if not Path(storage_state_path).exists():
         print("Nincs session fájl. Futtasd előbb: python -m src.login")
         sys.exit(1)
+
+    cfg["_subjects"] = load_subjects()
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(

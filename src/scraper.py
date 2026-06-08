@@ -45,16 +45,35 @@ async def list_enrolled_courses(context: BrowserContext, cfg: dict) -> list[dict
     try:
         await page.goto(f"{base_url}/Home", wait_until="networkidle", timeout=20_000)
 
-        # Kinyerjük az összes /Scenes/{id} linket
-        hrefs = await page.evaluate("""
-            () => [...document.querySelectorAll('a[href]')]
-                .map(a => a.getAttribute('href'))
-                .filter(h => h && /\\/Scenes\\/\\d+/.test(h))
-        """)
-        scene_ids = list(dict.fromkeys(
-            h.split("/Scenes/")[1].split("/")[0].split("?")[0]
-            for h in hrefs if "/Scenes/" in h
-        ))
+        # SPA-k JavaScript után töltik be a kurzuskártyákat — várunk amíg megjelennek,
+        # vagy legfeljebb 10 másodpercig próbálkozunk újra.
+        import asyncio as _asyncio
+        hrefs = []
+        for _ in range(10):
+            hrefs = await page.evaluate("""
+                () => [...document.querySelectorAll('a[href]')]
+                    .map(a => a.getAttribute('href'))
+                    .filter(h => h && /\\/Scenes\\/\\d+/.test(h))
+            """)
+            if hrefs:
+                break
+            await _asyncio.sleep(1)
+
+        # Ha nem találtunk /Scenes/ linkeket, próbáljuk az API-t közvetlenül
+        # a már ismert scene_id-kkel (subjects.json-ból)
+        if not hrefs:
+            log.warning("Nem találtam /Scenes/ linkeket a /Home oldalon — API-val próbálom")
+            subjects = cfg.get("_subjects", [])
+            scene_ids = [
+                str(s.get("coospace_scene_id") or s.get("id", ""))
+                for s in subjects
+                if s.get("coospace_scene_id") or s.get("id")
+            ]
+        else:
+            scene_ids = list(dict.fromkeys(
+                h.split("/Scenes/")[1].split("/")[0].split("?")[0]
+                for h in hrefs if "/Scenes/" in h
+            ))
 
         courses = []
         for scene_id in scene_ids:

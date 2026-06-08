@@ -32,6 +32,7 @@ class ApplyResult:
     assessment: LanguageAssessment | None = None
     reason: str = ""
     calendar_status: str = "disabled"
+    calendar_url: str = ""
     error: str = ""
 
 

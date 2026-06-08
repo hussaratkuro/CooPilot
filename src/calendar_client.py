@@ -95,6 +95,11 @@ def create_zh_event(cfg: dict, result: "ApplyResult") -> str:
     default_duration = int(
         os.environ.get("ZH_DEFAULT_DURATION_MINUTES", cal_cfg.get("default_duration_minutes", 90))
     )
+    # colorId: 1=lavender 2=sage 3=grape 4=flamingo 5=banana
+    #          6=tangerine 7=peacock 8=blueberry 9=basil 10=tomato (piros)
+    color_id = str(
+        os.environ.get("ZH_CALENDAR_COLOR_ID", cal_cfg.get("color_id", ""))
+    ).strip()
 
     slot = result.selected_slot or {}
     dt_str = slot.get("datetime", "")
@@ -126,6 +131,7 @@ def create_zh_event(cfg: dict, result: "ApplyResult") -> str:
         "description": "\n".join(description_lines),
         "start": {"dateTime": start_dt.isoformat(), "timeZone": "Europe/Budapest"},
         "end": {"dateTime": end_dt.isoformat(), "timeZone": "Europe/Budapest"},
+        **({"colorId": color_id} if color_id else {}),
         "reminders": {
             "useDefault": False,
             "overrides": [
