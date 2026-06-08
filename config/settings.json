@@ -1,0 +1,63 @@
+{
+  "_comment": "Statikus konfig. A titkokat és felülírható értékeket a .env fájl/env változók adják meg.",
+
+  "coospace": {
+    "base_url": "${COOSPACE_BASE_URL:-https://cs5.uni-bge.hu}",
+    "login_url": "${COOSPACE_LOGIN_URL:-https://cs5.uni-bge.hu/_oidc/login?authority=https%3A%2F%2Flogin.microsoftonline.com%2F00e57c4a-27e7-4b4c-af92-e07e32fd9612%2Fv2.0%2F&returl=%2F}",
+    "dashboard_url": "${COOSPACE_BASE_URL:-https://cs5.uni-bge.hu}/dashboard",
+
+    "selectors": {
+      "_comment": "TODO: Az alábbi szelektorokat valós CooSpace DOM-ból kell feltölteni.",
+      "login_ms_button":   "TODO: CSS/XPath selector a 'Bejelentkezés Microsoft-fiókkal' gombra",
+      "zh_list_container": "TODO: CSS selector a ZH-kiírások listájának gyökér-eleméhez",
+      "zh_item":           "TODO: CSS selector egyetlen ZH-kiírás kártyájához/sorához",
+      "zh_title":          "TODO: CSS selector a ZH nevéhez zh_item-en belül",
+      "zh_subject_name":   "TODO: CSS selector a tárgy nevéhez zh_item-en belül",
+      "zh_language":       "TODO: CSS selector a nyelv-jelzéshez zh_item-en belül (ha van explicit mező)",
+      "zh_timeslots":      "TODO: CSS selector az elérhető idősávok listájához zh_item-en belül",
+      "zh_timeslot_time":  "TODO: CSS selector egy idősáv időpontjához timeslot elemen belül",
+      "zh_timeslot_lang":  "TODO: CSS selector egy idősáv nyelv-jelzéséhez timeslot elemen belül",
+      "zh_timeslot_room":  "TODO: CSS selector egy idősáv terméhez timeslot elemen belül",
+      "zh_apply_button":   "TODO: CSS selector a 'Jelentkezés' gombra zh_item-en belül",
+      "zh_confirm_button": "TODO: CSS selector a megerősítő dialógus 'OK/Igen' gombjára",
+      "session_check_url": "TODO: URL vagy selector ami csak bejelentkezett állapotban látható"
+    }
+  },
+
+  "polling": {
+    "interval_seconds": 300,
+    "_comment_interval": "5 perc alapból; 60-ra vehető teszteléshez. Felülírható POLL_INTERVAL_SECONDS env-vel."
+  },
+
+  "late_afternoon": {
+    "start_hour": 14,
+    "end_hour": 20,
+    "_comment": "Késő délutáni preferencia: 14:00–20:00. Módosítható."
+  },
+
+  "smtp": {
+    "host": "${SMTP_HOST:-smtp.gmail.com}",
+    "port": 587,
+    "use_tls": true,
+    "_comment": "Jelszót NE ide. SMTP_APP_PASSWORD env változóból."
+  },
+
+  "calendar": {
+    "enabled": "${CALENDAR_ENABLED:-true}",
+    "default_duration_minutes": 90,
+    "_comment_token": "Google credentials és token útvonalak env-ből: GOOGLE_CREDENTIALS_FILE, GOOGLE_TOKEN_FILE, GOOGLE_CALENDAR_ID"
+  },
+
+  "paths": {
+    "storage_state":  "${STORAGE_STATE_PATH:-/data/storage_state.json}",
+    "state_json":     "${STATE_JSON_PATH:-/data/state.json}",
+    "subjects_config":"${SUBJECTS_CONFIG_PATH:-/config/subjects.json}"
+  },
+
+  "reauth": {
+    "mode_a_enabled": true,
+    "mode_e_enabled": true,
+    "mode_c_enabled": false,
+    "_comment": "A: hosszú session + kézi re-login értesítés; E: persistent context; C: félautomata (jelszó envből)."
+  }
+}

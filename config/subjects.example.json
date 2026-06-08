@@ -1,0 +1,27 @@
+[
+  {
+    "_comment": "Minta-konfig. Valós Neptun-kódokkal és tárgynevekkel töltsd ki.",
+    "id": "BGSZV00001",
+    "name": "Példa tárgy magyarul",
+    "language": "hu",
+    "coospace_course_id": "TODO: CooSpace belső kurzus-azonosítója (URL-ből vagy DOM-ból)",
+    "auto_apply": true,
+    "notes": ""
+  },
+  {
+    "id": "BGSZV00002",
+    "name": "Example Subject in English",
+    "language": "en",
+    "coospace_course_id": "TODO: CooSpace belső kurzus-azonosítója",
+    "auto_apply": true,
+    "notes": "English section only"
+  },
+  {
+    "id": "BGSZV00003",
+    "name": "Csak figyelés tárgy",
+    "language": "hu",
+    "coospace_course_id": "TODO: CooSpace belső kurzus-azonosítója",
+    "auto_apply": false,
+    "notes": "Csak értesítés, auto-apply kikapcsolva"
+  }
+]
