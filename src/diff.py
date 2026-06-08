@@ -14,8 +14,11 @@ def load_state(path: str) -> dict[str, dict]:
     if not p.exists():
         return {}
     with open(p, encoding="utf-8") as f:
-        data = json.load(f)
-    return {entry["id"]: entry for entry in data if "id" in entry}
+        raw = json.load(f)
+    # forward-compat: accept the richer {"zhs": [...]} format written by older versions
+    if isinstance(raw, dict):
+        raw = raw.get("zhs", [])
+    return {e["id"]: e for e in raw if "id" in e}
 
 
 def save_state(path: str, entries: list[dict]) -> None:

@@ -1,10 +1,11 @@
-"""Fő belépési pont: polling loop."""
+"""CooPilot — fő belépési pont: polling loop."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import datetime
+import json
 import logging
 import logging.handlers
 import os
@@ -17,17 +18,48 @@ from .auto_apply import ApplyStatus, attempt_apply
 from .calendar_client import create_zh_event, run_one_time_oauth
 from .config_loader import load_settings, load_subjects
 from .diff import find_new_entries, load_state, merge_state, save_state
-from .login import check_session_valid, warmup_session
+from .login import interactive_login, warmup_session, _check_session
 from .notifier import (
     notify_apply_result,
     notify_calendar_error,
     notify_new_zh,
+    notify_reauth_success,
     notify_session_expired,
 )
-from .scraper import ScraperError, SessionExpiredError, scrape_zh_listings
+from .scraper import ScraperError, SessionExpiredError, list_enrolled_courses, scrape_zh_listings
 
 log = logging.getLogger(__name__)
 WARMUP_EVERY_N_CYCLES = 12
+
+
+async def _try_reauth(cfg: dict) -> bool:
+    """C-módú re-auth kísérlet session lejárat esetén. True ha sikeres."""
+    if not cfg.get("reauth", {}).get("mode_c_enabled"):
+        return False
+    log.info("Session lejárt — C-módú re-auth indul...")
+    try:
+        await interactive_login(cfg, user_idx=1)
+        # Re-check
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True,
+                args=["--disable-blink-features=AutomationControlled"])
+            context = await browser.new_context(
+                storage_state=cfg["paths"]["storage_state"])
+            page = await context.new_page()
+            ok = await _check_session(page, cfg)
+            await browser.close()
+        if ok:
+            log.info("Re-auth sikeres.")
+            try:
+                notify_reauth_success(cfg)
+            except Exception:
+                pass
+            return True
+        log.warning("Re-auth után session még mindig lejárt.")
+        return False
+    except Exception as exc:
+        log.error("C-módú re-auth hiba: %s", exc)
+        return False
 
 
 async def poll_once(cfg: dict, subjects: list[dict]) -> None:
@@ -35,12 +67,14 @@ async def poll_once(cfg: dict, subjects: list[dict]) -> None:
     storage_state_path = cfg["paths"]["storage_state"]
 
     if not Path(storage_state_path).exists():
-        log.error("Nincs storage_state (%s). Futtasd: python -m src.login", storage_state_path)
-        try:
-            notify_session_expired(cfg)
-        except Exception:
-            pass
-        return
+        log.error("Nincs storage_state (%s).", storage_state_path)
+        reauthed = await _try_reauth(cfg)
+        if not reauthed:
+            try:
+                notify_session_expired(cfg)
+            except Exception:
+                pass
+            return
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -48,19 +82,41 @@ async def poll_once(cfg: dict, subjects: list[dict]) -> None:
             args=["--disable-blink-features=AutomationControlled"],
         )
         context = await browser.new_context(storage_state=storage_state_path)
+        browser_closed = False
 
         try:
-            session_ok = await check_session_valid(cfg)
+            # Set subjects before session check so _check_session can do an API test
+            cfg["_subjects"] = subjects
+
+            check_page = await context.new_page()
+            try:
+                session_ok = await _check_session(check_page, cfg)
+            finally:
+                await check_page.close()
+
             if not session_ok:
                 log.warning("Session lejárt")
-                notify_session_expired(cfg)
+                browser_closed = True
+                await browser.close()
+                reauthed = await _try_reauth(cfg)
+                if not reauthed:
+                    try:
+                        notify_session_expired(cfg)
+                    except Exception:
+                        pass
                 return
 
             try:
-                cfg["_subjects"] = subjects
                 current_entries = await scrape_zh_listings(context, cfg)
             except SessionExpiredError:
-                notify_session_expired(cfg)
+                browser_closed = True
+                await browser.close()
+                reauthed = await _try_reauth(cfg)
+                if not reauthed:
+                    try:
+                        notify_session_expired(cfg)
+                    except Exception:
+                        pass
                 return
             except ScraperError as exc:
                 log.error("Scraper hiba: %s", exc)
@@ -69,7 +125,7 @@ async def poll_once(cfg: dict, subjects: list[dict]) -> None:
             previous_state = load_state(state_path)
             new_entries = find_new_entries(current_entries, previous_state)
 
-            subjects_by_course_id = {s.get("coospace_course_id", ""): s for s in subjects}
+            subjects_by_scene_id = {str(s.get("coospace_scene_id", "")): s for s in subjects}
             subjects_by_id = {s["id"]: s for s in subjects}
 
             for entry in new_entries:
@@ -82,7 +138,7 @@ async def poll_once(cfg: dict, subjects: list[dict]) -> None:
 
                 course_id = entry.get("subject_id", "")
                 subject_cfg = (
-                    subjects_by_course_id.get(course_id)
+                    subjects_by_scene_id.get(course_id)
                     or subjects_by_id.get(course_id)
                 )
                 if not subject_cfg:
@@ -116,16 +172,21 @@ async def poll_once(cfg: dict, subjects: list[dict]) -> None:
                     else:
                         result.calendar_status = "disabled"
 
-                try:
-                    notify_apply_result(cfg, result)
-                except Exception as exc:
-                    log.error("Eredmény email hiba: %s", exc)
+                if result.status != ApplyStatus.SKIPPED:
+                    try:
+                        notify_apply_result(cfg, result)
+                    except Exception as exc:
+                        log.error("Eredmény email hiba: %s", exc)
 
             updated = merge_state(previous_state, current_entries)
             save_state(state_path, updated)
 
         finally:
-            await browser.close()
+            if not browser_closed:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
 
 
 async def run_loop(cfg: dict, subjects: list[dict]) -> None:
@@ -158,9 +219,50 @@ async def run_loop(cfg: dict, subjects: list[dict]) -> None:
         await asyncio.sleep(sleep_for)
 
 
-class _DailyFileHandler(logging.Handler):
-    """Napi rotáló fájl-handler: logs/YYYY/mm/dd_coospace.log"""
+async def _run_list_courses(cfg: dict) -> None:
+    storage_state_path = cfg["paths"]["storage_state"]
+    if not Path(storage_state_path).exists():
+        print("Nincs session fájl. Futtasd előbb: python -m src.login")
+        sys.exit(1)
 
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True, args=["--disable-blink-features=AutomationControlled"])
+        context = await browser.new_context(storage_state=storage_state_path)
+        try:
+            courses = await list_enrolled_courses(context, cfg)
+        finally:
+            await browser.close()
+
+    if not courses:
+        print("Nem találtam bejelentkezett kurzusokat.")
+        return
+
+    print(f"\n{'─'*60}")
+    print(f"  Talált kurzusok: {len(courses)}")
+    print(f"{'─'*60}")
+    for c in courses:
+        status = "" if c["active"] else " [archív]"
+        print(f"  scene_id: {c['scene_id']:>8}  │  {c['name']}{status}")
+        print(f"           code: {c['code']:>12}  │  {c['term']}")
+        print()
+
+    print("subjects.json sablon (másold és töltsd ki):")
+    print(f"{'─'*60}")
+    template = [
+        {
+            "id": c["code"],
+            "name": c["name"],
+            "language": "hu",
+            "coospace_scene_id": c["scene_id"],
+            "auto_apply": True,
+        }
+        for c in courses if c["active"]
+    ]
+    print(json.dumps(template, ensure_ascii=False, indent=2))
+
+
+class _DailyFileHandler(logging.Handler):
     def __init__(self, base_dir: Path):
         super().__init__()
         self._base = base_dir
@@ -174,7 +276,7 @@ class _DailyFileHandler(logging.Handler):
                 self._fh.close()
             log_dir = self._base / str(today.year) / f"{today.month:02d}"
             log_dir.mkdir(parents=True, exist_ok=True)
-            log_file = log_dir / f"{today.day:02d}_coospace.log"
+            log_file = log_dir / f"{today.day:02d}_coopilot.log"
             self._fh = logging.FileHandler(log_file, encoding="utf-8")
             self._fh.setFormatter(self.formatter)
             self._current_date = today
@@ -207,25 +309,40 @@ def _setup_logging(log_base: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CooSpace ZH-értesítő")
+    parser = argparse.ArgumentParser(description="CooPilot ZH-figyelő")
     parser.add_argument("--once", action="store_true", help="Egyszeri futás")
-    parser.add_argument("--google-auth", action="store_true", help="Google OAuth setup")
+    parser.add_argument("--list-courses", action="store_true",
+                        help="Beiratkozott CooSpace kurzusok listázása és subjects.json sablon")
+    parser.add_argument("--google-auth", action="store_true", help="Google OAuth setup (1. felhasználó)")
+    parser.add_argument("--google-auth-2", action="store_true", help="Google OAuth setup (2. felhasználó)")
     args = parser.parse_args()
 
     cfg = load_settings()
 
     log_base_str = os.environ.get("LOG_DIR", "")
-    if log_base_str:
-        log_base = Path(log_base_str)
-    elif Path("/data").exists():
-        log_base = Path("/data/logs")
+    _candidate = (
+        Path(log_base_str) if log_base_str
+        else Path("/data/logs") if Path("/data").exists()
+        else None
+    )
+    if _candidate and (os.access(_candidate, os.W_OK)
+                       or os.access(_candidate.parent, os.W_OK)):
+        log_base = _candidate
     else:
         log_base = Path(__file__).parent.parent / "logs"
 
     _setup_logging(log_base)
 
     if args.google_auth:
-        run_one_time_oauth(cfg)
+        run_one_time_oauth(cfg, second=False)
+        sys.exit(0)
+
+    if args.google_auth_2:
+        run_one_time_oauth(cfg, second=True)
+        sys.exit(0)
+
+    if args.list_courses:
+        asyncio.run(_run_list_courses(cfg))
         sys.exit(0)
 
     subjects = load_subjects()

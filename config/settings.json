@@ -49,15 +49,16 @@
   },
 
   "paths": {
-    "storage_state":  "${STORAGE_STATE_PATH:-/data/storage_state.json}",
-    "state_json":     "${STATE_JSON_PATH:-/data/state.json}",
-    "subjects_config":"${SUBJECTS_CONFIG_PATH:-/config/subjects.json}"
+    "storage_state":   "${STORAGE_STATE_PATH:-/data/storage_state.json}",
+    "storage_state_2": "${STORAGE_STATE_PATH_2:-/data/storage_state_2.json}",
+    "state_json":      "${STATE_JSON_PATH:-/data/state.json}",
+    "subjects_config": "${SUBJECTS_CONFIG_PATH:-/config/subjects.json}"
   },
 
   "reauth": {
     "mode_a_enabled": true,
     "mode_e_enabled": true,
-    "mode_c_enabled": false,
-    "_comment": "A: hosszú session + kézi re-login értesítés; E: persistent context; C: félautomata (jelszó envből)."
+    "mode_c_enabled": "${REAUTH_MODE_C:-false}",
+    "_comment": "A+E: hosszú session, kézi re-login értesítés. C: headless félautomata — script kitölti a jelszót, te csak az Authenticator push-t fogadod el telefonon. Bekapcsolás: REAUTH_MODE_C=true + MS_USERNAME + MS_PASSWORD az .env-ben."
   }
 }

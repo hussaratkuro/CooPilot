@@ -75,7 +75,7 @@ def load_settings(path: str | None = None) -> dict:
     if not Path("/data").exists():
         local_data = str(_PROJECT_ROOT / "data")
         os.makedirs(local_data, exist_ok=True)
-        for key in ("storage_state", "state_json"):
+        for key in ("storage_state", "storage_state_2", "state_json"):
             val = cfg.get("paths", {}).get(key, "")
             if val.startswith("/data/"):
                 cfg["paths"][key] = local_data + val[len("/data"):]

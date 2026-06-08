@@ -16,20 +16,19 @@ egyetemmel kompatibilis, amelyik a CooSpace platformot használja.
 - **Figyeli** a beállított CooSpace kurzusokat 5 percenként
 - **Email értesítést** küld, ha új ZH-jelentkezési lehetőség jelenik meg
 - **Automatikusan felveszi** a ZH-t, ha az időpont és a nyelv megfelel a konfignak
-- **Google Calendar eseményt** hoz létre sikeres felvétel után
+- **Google Calendar eseményt** hoz létre sikeres felvétel után (opcionális, személyenként)
 - **Logol** napi bontásban: `logs/YYYY/mm/dd_coospace.log`
 
 ## Technológiák
 
 | Réteg | Eszköz |
 |---|---|
-| BGE login | Playwright (Chromium) + Microsoft OAuth |
+| BGE login | Playwright (Chromium) + Microsoft Azure AD OAuth |
 | Session kezelés | `storage_state.json` (cookie perzisztencia) |
 | ZH-figyelés | BGE CooSpace REST API (`/api/scenes/...`) |
 | Email | SMTP STARTTLS (Gmail app-jelszóval) |
 | Naptár | Google Calendar API (OAuth2 refresh token) |
-| Futtatás | Python asyncio polling loop |
-| Infrastruktúra | Docker + docker-compose |
+| Futtatás | Python asyncio + Docker + cron |
 
 ## Projekt struktúra
 
@@ -48,35 +47,68 @@ coospace/
 ├── config/
 │   ├── settings.json       # URL-ek, polling, preferenciák
 │   └── subjects.example.json
-├── secrets/                # gitignorált (google_credentials.json, token)
-├── data/                   # gitignorált (storage_state.json, state.json)
+├── secrets/                # gitignorált (google_credentials.json, token-ek)
+├── data/                   # gitignorált (storage_state*.json, state.json)
 └── logs/                   # gitignorált (napi log fájlok)
 ```
 
-## Gyors áttekintés
+## Bejelentkezés (session setup)
 
-A rendszer indításához szükséges:
+### Kézi belépés (alap)
 
-1. **BGE login** — egyszeri interaktív bejelentkezés, session hónapokig él
-2. **SMTP konfig** — Gmail app-jelszó a `.env`-ben
-3. **Google Calendar** — OAuth token egyszeri generálás (opcionális)
-4. **Tárgylista** — `config/subjects.json` kitöltése scene ID-kkal
+```bash
+python -m src.login          # 1. felhasználó
+python -m src.login --user 2 # 2. felhasználó
+```
 
-Részletes lépések: `RUNBOOK.md` (privát, nincs a repóban).
+Megnyílik egy Chromium ablak → BGE Microsoft email + jelszó + Authenticator push.
+
+### C mód — félautomata headless re-auth
+
+Ha `REAUTH_MODE_C=true` van a `.env`-ben:
+
+```bash
+# .env:
+# REAUTH_MODE_C=true
+# MS_USERNAME=neptunkod@uni-bge.hu   → 1. felhasználó
+# MS_PASSWORD=...
+# MS_USERNAME_2=neptunkod2@uni-bge.hu → 2. felhasználó
+# MS_PASSWORD_2=...
+
+python -m src.login          # headless, csak telefon Authenticator push kell
+python -m src.login --user 2
+```
+
+A script kitölti az email + jelszó mezőket, emailben elküldi az MFA kódot,
+és vár a telefon jóváhagyásra (max 3 perc). Szerveren is fut, display nem kell.
+
+### Session ellenőrzés és frissítés
+
+```bash
+python -m src.login --check          # 1. felhasználó session ellenőrzés
+python -m src.login --check --user 2 # 2. felhasználó
+
+# Docker: session frissítés után be kell másolni
+python -m src.login --user 1
+docker cp data/storage_state.json coospace-monitor:/data/storage_state.json
+
+python -m src.login --user 2
+docker cp data/storage_state_2.json coospace-monitor:/data/storage_state_2.json
+```
 
 ## Konfiguráció
 
-Minden érzékeny adat `.env` fájlban — soha nem kerül verziókezelőbe.  
+Minden érzékeny adat `.env` fájlban — soha nem kerül verziókezelőbe.
 Minta: `.env.example`
 
-A figyelt kurzusok: `config/subjects.json`  
-A CooSpace scene ID az URL-ből olvasható le: `https://cs5.uni-bge.hu/Scenes/{ID}`
+A figyelt kurzusok: `config/subjects.json`
+A CooSpace scene ID az URL-ből: `https://cs5.uni-bge.hu/Scenes/{ID}`
 
 ## Megjegyzések
 
 - Az auto-apply **konzervatív**: bizonytalan nyelv esetén csak emailt küld
-- A session lejáratakor email értesítés jön, re-auth kézi (`python -m src.login`)
-- Az auto-apply POST hívás az első nyitott slot megjelenésekor verifikálható
+- Session lejártakor email értesítés jön; re-auth: `python -m src.login [--user 2]`
+- Docker indítás után a session fájlokat `docker cp`-vel kell a volume-ba másolni
 
 ---
 
@@ -100,8 +132,8 @@ Hungarian university running the same CooSpace platform — just point
 - **Polls** your configured BGE CooSpace scenes every 5 minutes via the REST API
 - **Sends an email** as soon as a new open registration slot appears
 - **Auto-registers** you for the slot that best matches your language preference
-  and time preference (configurable late-afternoon window)
-- **Creates a Google Calendar event** on successful registration
+  and late-afternoon time window (configurable)
+- **Creates a Google Calendar event** on successful registration (per-user, optional)
 - **Writes daily logs** to `logs/YYYY/mm/dd_coospace.log`
 
 #### How it works
@@ -115,21 +147,28 @@ on anything new.
 
 No DOM scraping — pure API, no fragile CSS selectors.
 
+#### Authentication — Mode C (semi-automatic re-auth)
+
+With `REAUTH_MODE_C=true`, the script fills in the Microsoft email and password
+automatically (headlessly, no display needed). It then emails you the
+Authenticator number and waits up to 3 minutes for you to approve the
+push notification on your phone. Supports two independent users
+(`MS_USERNAME` / `MS_USERNAME_2`), each with their own session file.
+
 #### Stack
 
 | Layer | Tool |
 |---|---|
 | BGE login | Playwright (Chromium) + Microsoft Azure AD OAuth |
-| Session persistence | `storage_state.json` (cookie storage) |
+| Session persistence | `storage_state.json` (cookie storage, per-user) |
 | Exam slot monitoring | BGE CooSpace REST API |
 | Email | SMTP STARTTLS (Gmail app password) |
-| Calendar | Google Calendar API (OAuth2 offline refresh token) |
-| Runtime | Python `asyncio` polling loop |
-| Infrastructure | Docker + docker-compose |
+| Calendar | Google Calendar API (OAuth2 offline refresh token, per-user) |
+| Runtime | Python `asyncio` + Docker + cron |
 
 #### Configuration
 
-All secrets live in a `.env` file that is never committed.  
+All secrets live in a `.env` file that is never committed.
 See `.env.example` for the full list of required variables.
 
 Watched courses are listed in `config/subjects.json` — each entry needs the
@@ -139,8 +178,8 @@ CooSpace scene ID from the URL: `https://cs5.uni-bge.hu/Scenes/{ID}`
 
 - Auto-apply is **conservative**: if language matching is uncertain the system
   only sends an email and waits for manual action
-- When the session expires an email notification is sent; re-auth is done by
-  running `python -m src.login` once (headed Chromium + Microsoft Authenticator)
-- Tested on BGE (Budapest Business University) CooSpace; should work with any
-  Hungarian university on the same platform — set `COOSPACE_BASE_URL` to your
-  institution's CooSpace URL
+- When the session expires an email notification is sent; re-auth runs
+  `python -m src.login [--user 2]` (headed or headless C mode)
+- After Docker restart, copy updated session files with `docker cp`
+- Tested on BGE (Budapest Business University); should work with any
+  Hungarian university on the same CooSpace platform

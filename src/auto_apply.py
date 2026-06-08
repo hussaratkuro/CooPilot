@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 
 from playwright.async_api import BrowserContext
@@ -11,6 +11,8 @@ from playwright.async_api import BrowserContext
 from .language_matcher import LanguageAssessment, MatchResult, select_best_slot
 
 log = logging.getLogger(__name__)
+
+JOKER_PATTERN = "joker"
 
 
 class ApplyStatus(Enum):
@@ -42,6 +44,15 @@ async def attempt_apply(
     subject_id = subject_cfg.get("id", "?")
     subject_name = subject_cfg.get("name", "?")
     zh_title = zh_entry.get("title", "?")
+
+    if JOKER_PATTERN in zh_title.lower():
+        return ApplyResult(
+            status=ApplyStatus.SKIPPED,
+            subject_id=subject_id,
+            subject_name=subject_name,
+            zh_title=zh_title,
+            reason="Joker ZH — csak értesítés, automatikus felvétel kizárva",
+        )
 
     if not subject_cfg.get("auto_apply", True):
         return ApplyResult(
@@ -136,31 +147,29 @@ async def _do_apply(
             reason=f"Hiányzó API paraméter: scene={scene_id} container={container_id} tool={tool_id}",
         )
 
-    # Navigálj a scene-re hogy az auth cookie aktív legyen
     scene_url = f"{base_url}/Scenes/{scene_id}"
     if f"/Scenes/{scene_id}" not in page.url:
         await page.goto(scene_url, wait_until="domcontentloaded", timeout=15_000)
 
     apply_url = f"{base_url}/api/scenes/{scene_id}/container/{container_id}/apply"
-    body = {"toolId": tool_id}
 
-    result = await page.evaluate(f"""
-        async () => {{
-            const r = await fetch('{apply_url}', {{
+    result = await page.evaluate("""
+        async ([url, toolId]) => {
+            const r = await fetch(url, {
                 method: 'POST',
-                headers: {{
+                headers: {
                     'Accept': 'application/json',
                     'Content-Type': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest'
-                }},
+                },
                 credentials: 'include',
-                body: JSON.stringify({{"toolId": {tool_id}}})
-            }});
+                body: JSON.stringify({toolId})
+            });
             let body = '';
-            try {{ body = await r.text(); }} catch(e) {{}}
-            return {{status: r.status, body: body}};
-        }}
-    """)
+            try { body = await r.text(); } catch(e) {}
+            return {status: r.status, body: body};
+        }
+    """, [apply_url, tool_id])
 
     status_code = result.get("status", 0)
     resp_body = result.get("body", "")

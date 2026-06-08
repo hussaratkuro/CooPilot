@@ -22,21 +22,20 @@ def _is_enabled(cfg: dict) -> bool:
     return str(val).lower() not in ("false", "0", "no")
 
 
-def _get_credentials():
+def _get_credentials(token_env: str, token_filename: str):
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     credentials_file = resolve_secret_path("GOOGLE_CREDENTIALS_FILE", "google_credentials.json")
-    token_file = resolve_secret_path("GOOGLE_TOKEN_FILE", "google_token.json")
+    token_file = resolve_secret_path(token_env, token_filename)
 
     if not Path(credentials_file).exists():
         raise RuntimeError(
             f"Google credentials fájl nem található: {credentials_file}\n"
-            "Mentsd ide: /home/hussar/dev/source/coospace/secrets/google_credentials.json"
+            "Mentsd ide: secrets/google_credentials.json"
         )
 
-    # Service account ág
     try:
         import json as _json
         with open(credentials_file) as f:
@@ -49,7 +48,6 @@ def _get_credentials():
     except Exception:
         pass
 
-    # OAuth user credentials
     creds = None
     if Path(token_file).exists():
         creds = Credentials.from_authorized_user_file(token_file, SCOPES)
@@ -59,7 +57,7 @@ def _get_credentials():
             creds.refresh(Request())
         else:
             flow = InstalledAppFlow.from_client_secrets_file(credentials_file, SCOPES)
-            creds = flow.run_local_server(port=0)
+            creds = flow.run_local_server(port=8080, open_browser=True)
 
         Path(token_file).parent.mkdir(parents=True, exist_ok=True)
         with open(token_file, "w") as f:
@@ -69,6 +67,24 @@ def _get_credentials():
     return creds
 
 
+def _calendar_targets(cfg: dict) -> list[tuple[str, str, str]]:
+    """
+    Visszaadja a (token_env, token_filename, calendar_id) hármasokat.
+    Első személy mindig benne van. Második személy ha GOOGLE_TOKEN_FILE_2 be van állítva.
+    """
+    targets = [(
+        "GOOGLE_TOKEN_FILE",
+        "google_token.json",
+        os.environ.get("GOOGLE_CALENDAR_ID",
+                       cfg.get("calendar", {}).get("calendar_id", "primary")),
+    )]
+    token_2 = os.environ.get("GOOGLE_TOKEN_FILE_2", "").strip()
+    if token_2:
+        cal_2 = os.environ.get("GOOGLE_CALENDAR_ID_2", "primary")
+        targets.append(("GOOGLE_TOKEN_FILE_2", "google_token_2.json", cal_2))
+    return targets
+
+
 def create_zh_event(cfg: dict, result: "ApplyResult") -> str:
     if not _is_enabled(cfg):
         return "disabled"
@@ -76,7 +92,6 @@ def create_zh_event(cfg: dict, result: "ApplyResult") -> str:
     from googleapiclient.discovery import build
 
     cal_cfg = cfg.get("calendar", {})
-    calendar_id = os.environ.get("GOOGLE_CALENDAR_ID", cal_cfg.get("calendar_id", "primary"))
     default_duration = int(
         os.environ.get("ZH_DEFAULT_DURATION_MINUTES", cal_cfg.get("default_duration_minutes", 90))
     )
@@ -94,40 +109,57 @@ def create_zh_event(cfg: dict, result: "ApplyResult") -> str:
     lang_suffix = f" ({result.assessment.required_lang.upper()})" if result.assessment else ""
     event_title = f"{result.subject_name} ZH{lang_suffix}"
 
-    description = "\n".join([
+    description_lines = [
         f"Tárgy: {result.subject_name} ({result.subject_id})",
         f"ZH cím: {result.zh_title}",
         f"Nyelv: {result.assessment.required_lang if result.assessment else '?'}",
         f"Időpont: {dt_str}",
         "Forrás: CooSpace",
-        "Felvétel módja: Automatikus (CooSpace ZH-értesítő)",
-        "" if room else "Helyszín: Ismeretlen (lásd CooSpace)",
-    ])
+        "Felvétel módja: Automatikus (CooPilot)",
+    ]
+    if not room:
+        description_lines.append("Helyszín: Ismeretlen (lásd CooSpace)")
 
     event_body = {
         "summary": event_title,
         "location": room,
-        "description": description,
+        "description": "\n".join(description_lines),
         "start": {"dateTime": start_dt.isoformat(), "timeZone": "Europe/Budapest"},
         "end": {"dateTime": end_dt.isoformat(), "timeZone": "Europe/Budapest"},
         "reminders": {
             "useDefault": False,
             "overrides": [
-                {"method": "popup", "minutes": 60},
-                {"method": "email", "minutes": 1440},
+                {"method": "popup", "minutes": 1440},  # 1 nap
+                {"method": "popup", "minutes": 120},   # 2 óra
+                {"method": "popup", "minutes": 60},    # 1 óra
             ],
         },
     }
 
-    creds = _get_credentials()
-    service = build("calendar", "v3", credentials=creds, cache_discovery=False)
-    created = service.events().insert(calendarId=calendar_id, body=event_body).execute()
-    event_link = created.get("htmlLink", "")
-    log.info("Naptár-esemény létrehozva: %s (%s)", event_title, event_link)
-    return event_link
+    targets = _calendar_targets(cfg)
+    last_link = ""
+    for token_env, token_filename, calendar_id in targets:
+        try:
+            creds = _get_credentials(token_env, token_filename)
+            service = build("calendar", "v3", credentials=creds, cache_discovery=False)
+            created = service.events().insert(
+                calendarId=calendar_id, body=event_body
+            ).execute()
+            last_link = created.get("htmlLink", "")
+            log.info("Naptár-esemény létrehozva: %s (%s)", event_title, calendar_id)
+        except Exception as exc:
+            log.error("Naptár-esemény hiba (%s / %s): %s", token_env, calendar_id, exc)
+            raise
+
+    return last_link
 
 
-def run_one_time_oauth(cfg: dict) -> None:
-    log.info("Google OAuth egyszeri hitelesítés indítása...")
-    _get_credentials()
-    log.info("OAuth sikeres. Token elmentve.")
+def run_one_time_oauth(cfg: dict, second: bool = False) -> None:
+    if second:
+        log.info("Google OAuth — második személy (token_2)...")
+        _get_credentials("GOOGLE_TOKEN_FILE_2", "google_token_2.json")
+        log.info("OAuth sikeres. Token elmentve (google_token_2.json).")
+    else:
+        log.info("Google OAuth egyszeri hitelesítés indítása...")
+        _get_credentials("GOOGLE_TOKEN_FILE", "google_token.json")
+        log.info("OAuth sikeres. Token elmentve.")
